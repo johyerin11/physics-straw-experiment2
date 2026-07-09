@@ -1,0 +1,453 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Blowtube Impulse Simulator</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+    <script src="https://unpkg.com/react@18/umd/react.development.js" crossorigin></script>
+    <script src="https://unpkg.com/react-dom@18/umd/react-dom.development.js" crossorigin></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <style>
+        input[type="range"] { -webkit-appearance: none; appearance: none; }
+        input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%; background: currentColor; cursor: pointer; }
+    </style>
+</head>
+<body class="bg-slate-950 text-slate-100 font-sans select-none antialiased">
+    <div id="root"></div>
+    <script type="text/babel">
+        const { useState, useEffect, useMemo, useRef } = React;
+
+        const Icon = ({ name, className, ...props }) => {
+            const iconSvg = lucide.createIcons.factories[name] ? lucide.createIcons.factories[name]() : null;
+            if (!iconSvg) return null;
+            return <i class={`inline-block ${className || ''}`} data-lucide={name} {...props}></i>;
+        };
+
+        function App() {
+            const [strawLength, setStrawLength] = useState(30);       
+            const [swabPosition, setSwabPosition] = useState(5);       
+            const [blowingForce, setBlowingForce] = useState(5);       
+            const [swabMass, setSwabMass] = useState(1.5);             
+            const [initialHeight] = useState(1.2);                     
+
+            const [isPlaying, setIsPlaying] = useState(false);
+            const [isBlowing, setIsBlowing] = useState(false);         
+            const [isFlying, setIsFlying] = useState(false);           
+            
+            const [simTime, setSimTime] = useState(0);                 
+            const [ballState, setBallState] = useState({ x: 0, y: 1.2, vx: 0, vy: 0 }); 
+            const [trail, setTrail] = useState([]);                    
+            const [historyList, setHistoryList] = useState([]);
+
+            const [isDraggingSwab, setIsDraggingSwab] = useState(false);
+            const [isHoveredSwab, setIsHoveredSwab] = useState(false);
+
+            const strawCanvasRef = useRef(null); 
+            const arenaCanvasRef = useRef(null); 
+            const animationRef = useRef(null);
+            const lastTimeRef = useRef(null);
+
+            const massKg = useMemo(() => swabMass / 1000, [swabMass]);
+            const strawLengthM = useMemo(() => strawLength / 100, [strawLength]);
+            const startPosM = useMemo(() => swabPosition / 100, [swabPosition]);
+            
+            const accelerationDistance = useMemo(() => Math.max(0.01, strawLengthM - startPosM), [strawLengthM, startPosM]);
+            const acceleration = useMemo(() => blowingForce / massKg, [blowingForce, massKg]);
+            const timeInsideStraw = useMemo(() => Math.sqrt((2 * accelerationDistance) / acceleration), [accelerationDistance, acceleration]);
+            const exitVelocity = useMemo(() => acceleration * timeInsideStraw, [acceleration, timeInsideStraw]);
+            const impulse = useMemo(() => blowingForce * timeInsideStraw, [blowingForce, timeInsideStraw]);
+            
+            const gravity = 9.8;
+            const timeInAir = useMemo(() => Math.sqrt((2 * initialHeight) / gravity), [initialHeight]);
+            const expectedLandingDistance = useMemo(() => exitVelocity * timeInAir, [exitVelocity, timeInAir]);
+
+            const bestDistance = useMemo(() => {
+                if (historyList.length === 0) return 0;
+                return Math.max(...historyList.map(h => h.distance));
+            }, [historyList]);
+
+            const currentFtPercent = useMemo(() => {
+                if (timeInsideStraw === 0) return 0;
+                return Math.min(100, (simTime / timeInsideStraw) * 100);
+            }, [simTime, timeInsideStraw]);
+
+            useEffect(() => {
+                if (window.lucide) window.lucide.createIcons();
+            });
+
+            const handleReset = () => {
+                setIsPlaying(false);
+                setIsBlowing(false);
+                setIsFlying(false);
+                setSimTime(0);
+                setBallState({ x: startPosM, y: initialHeight, vx: 0, vy: 0 });
+                setTrail([]);
+                if (animationRef.current) cancelAnimationFrame(animationRef.current);
+                lastTimeRef.current = null;
+            };
+
+            useEffect(() => {
+                if (!isPlaying) handleReset();
+            }, [strawLength, swabPosition, blowingForce, swabMass, isPlaying]);
+
+            const handleLaunch = () => {
+                handleReset();
+                setIsPlaying(true);
+                setIsBlowing(true);
+            };
+
+            const clearHistory = () => setHistoryList([]);
+
+            useEffect(() => {
+                if (!isPlaying) return;
+
+                const runPhysics = (timestamp) => {
+                    if (!lastTimeRef.current) lastTimeRef.current = timestamp;
+                    const elapsed = (timestamp - lastTimeRef.current) / 1000;
+                    lastTimeRef.current = timestamp;
+                    const dt = elapsed * 0.4; 
+
+                    setSimTime((prevTime) => {
+                        const nextTime = prevTime + dt;
+
+                        if (nextTime < timeInsideStraw) {
+                            const currentX = startPosM + 0.5 * acceleration * nextTime * nextTime;
+                            setBallState({ x: currentX, y: initialHeight, vx: acceleration * nextTime, vy: 0 });
+                            return nextTime;
+                        } else {
+                            setIsBlowing(false);
+                            setIsFlying(true);
+                            const airTime = nextTime - timeInsideStraw;
+                            const currentX = strawLengthM + exitVelocity * airTime;
+                            const currentY = Math.max(0, initialHeight - 0.5 * gravity * airTime * airTime);
+
+                            setBallState({ x: currentX, y: currentY, vx: exitVelocity, vy: -gravity * airTime });
+
+                            if (currentY > 0) {
+                                setTrail((prev) => [...prev, { x: currentX, y: currentY }]);
+                            }
+
+                            if (currentY <= 0) {
+                                setIsPlaying(false);
+                                setIsFlying(false);
+                                const finalX = strawLengthM + exitVelocity * timeInAir;
+                                setBallState({ x: finalX, y: 0, vx: 0, vy: 0 });
+
+                                setHistoryList((prev) => {
+                                    const isDuplicate = prev.length > 0 && Math.abs(prev[0].distance - finalX) < 0.001;
+                                    if (isDuplicate) return prev;
+                                    return [{
+                                        id: Date.now(),
+                                        trialNum: prev.length + 1,
+                                        strawLength, swabPosition, blowingForce, swabMass, impulse,
+                                        timeInside: timeInsideStraw * 1000, exitVelocity, distance: finalX
+                                    }, ...prev];
+                                });
+                                return timeInsideStraw + timeInAir;
+                            }
+                            return nextTime;
+                        }
+                    });
+                    animationRef.current = requestAnimationFrame(runPhysics);
+                };
+                animationRef.current = requestAnimationFrame(runPhysics);
+                return () => cancelAnimationFrame(animationRef.current);
+            }, [isPlaying, timeInsideStraw, acceleration, startPosM, strawLengthM, exitVelocity, timeInAir, blowingForce, swabMass, swabPosition, strawLength, impulse]);
+
+            const getCanvasMouseX = (e, canvas) => {
+                const rect = canvas.getBoundingClientRect();
+                const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+                return clientX - rect.left;
+            };
+
+            const handleStrawInteractionStart = (e) => {
+                if (isPlaying) return;
+                const canvas = strawCanvasRef.current;
+                if (!canvas) return;
+                const mouseX = getCanvasMouseX(e, canvas);
+                const startX = 80;
+                const endX = canvas.width - 80;
+                const currentSwabX = startX + (swabPosition / (strawLength - 4)) * (endX - startX);
+                if (Math.abs(mouseX - currentSwabX) < 25) setIsDraggingSwab(true);
+            };
+
+            const handleStrawInteractionMove = (e) => {
+                const canvas = strawCanvasRef.current;
+                if (!canvas) return;
+                const mouseX = getCanvasMouseX(e, canvas);
+                const startX = 80;
+                const endX = canvas.width - 80;
+                const currentSwabX = startX + (swabPosition / (strawLength - 4)) * (endX - startX);
+                setIsHoveredSwab(Math.abs(mouseX - currentSwabX) < 20);
+
+                if (!isDraggingSwab) return;
+                const ratio = (mouseX - startX) / (endX - startX);
+                const targetCm = Math.round(ratio * (strawLength - 4));
+                setSwabPosition(Math.max(0, Math.min(strawLength - 4, targetCm)));
+            };
+
+            useEffect(() => {
+                const canvas = strawCanvasRef.current;
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                const width = canvas.width; const height = canvas.height;
+                ctx.clearRect(0, 0, width, height);
+
+                const bgGrad = ctx.createLinearGradient(0, 0, 0, height);
+                bgGrad.addColorStop(0, '#090d16'); bgGrad.addColorStop(1, '#020617');
+                ctx.fillStyle = bgGrad; ctx.fillRect(0, 0, width, height);
+
+                const startX = 80; const endX = width - 80;
+                const middleY = height / 2 - 10; const tubeHeight = 32;
+
+                ctx.fillStyle = '#475569'; ctx.beginPath();
+                ctx.arc(35, middleY, 15, -Math.PI / 3, Math.PI / 3, true);
+                ctx.lineTo(10, middleY - 10); ctx.closePath(); ctx.fill();
+
+                if (isBlowing) {
+                    ctx.strokeStyle = 'rgba(56, 189, 248, 0.8)'; ctx.lineWidth = 2.5;
+                    const waveOffset = (Date.now() / 60) % 30; ctx.beginPath();
+                    for (let xOff = 0; xOff < 50; xOff += 12) {
+                        ctx.arc(42 + xOff + waveOffset, middleY + Math.sin(xOff + waveOffset) * 4, 4, 0, Math.PI, true);
+                    }
+                    ctx.stroke();
+                }
+
+                const strawGrad = ctx.createLinearGradient(0, middleY - tubeHeight / 2, 0, middleY + tubeHeight / 2);
+                strawGrad.addColorStop(0, 'rgba(244, 63, 94, 0.4)');
+                strawGrad.addColorStop(0.2, 'rgba(253, 164, 186, 0.7)');
+                strawGrad.addColorStop(0.5, 'rgba(244, 63, 94, 0.2)');
+                strawGrad.addColorStop(1, 'rgba(159, 18, 57, 0.7)');
+                ctx.fillStyle = strawGrad; ctx.fillRect(startX, middleY - tubeHeight / 2, endX - startX, tubeHeight);
+
+                ctx.strokeStyle = 'rgba(225, 29, 72, 0.4)'; ctx.lineWidth = 3; ctx.beginPath();
+                for (let sx = startX + 15; sx < endX; sx += 24) {
+                    ctx.moveTo(sx, middleY - tubeHeight / 2); ctx.lineTo(sx + 10, middleY + tubeHeight / 2);
+                }
+                ctx.stroke();
+
+                ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 10px sans-serif';
+                ctx.fillText('입구 (0cm)', startX - 5, middleY - tubeHeight / 2 - 8);
+                ctx.textAlign = 'right'; ctx.fillText(`출구 (${strawLength}cm)`, endX + 5, middleY - tubeHeight / 2 - 8);
+                ctx.textAlign = 'left';
+
+                ctx.strokeStyle = '#223147'; ctx.font = '9px monospace'; ctx.fillStyle = '#475569';
+                for (let cm = 0; cm <= strawLength; cm += 5) {
+                    const curX = startX + (cm / strawLength) * (endX - startX);
+                    ctx.beginPath(); ctx.moveTo(curX, middleY + tubeHeight / 2 + 3);
+                    ctx.lineTo(curX, middleY + tubeHeight / 2 + (cm % 10 === 0 ? 9 : 5)); ctx.stroke();
+                    if (cm % 10 === 0) ctx.fillText(`${cm}cm`, curX - 8, middleY + tubeHeight / 2 + 18);
+                }
+
+                let currentSwabPhysX = (isPlaying && isBlowing) ? ballState.x : (isPlaying && isFlying ? strawLengthM : startPosM);
+                const swabPixelX = startX + (currentSwabPhysX / strawLengthM) * (endX - startX);
+
+                ctx.strokeStyle = '#ca8a04'; ctx.lineWidth = 4; ctx.beginPath();
+                ctx.moveTo(swabPixelX - 25, middleY); ctx.lineTo(swabPixelX + 25, middleY); ctx.stroke();
+
+                const drawCotton = (cx) => {
+                    ctx.fillStyle = '#f1f5f9'; ctx.beginPath();
+                    ctx.ellipse(cx, middleY, 12, 8, 0, 0, Math.PI * 2); ctx.fill();
+                };
+                drawCotton(swabPixelX - 25); drawCotton(swabPixelX + 25);
+
+                if (!isPlaying && (isDraggingSwab || isHoveredSwab)) {
+                    ctx.strokeStyle = '#22d3ee'; ctx.lineWidth = 1.5; ctx.beginPath();
+                    ctx.arc(swabPixelX, middleY, 28, 0, Math.PI * 2); ctx.stroke();
+                }
+            }, [strawLength, swabPosition, isPlaying, isBlowing, isFlying, ballState, isDraggingSwab, isHoveredSwab]);
+
+            useEffect(() => {
+                const canvas = arenaCanvasRef.current;
+                if (!canvas) return;
+                const ctx = canvas.getContext('2d');
+                const width = canvas.width; const height = canvas.height;
+                ctx.clearRect(0, 0, width, height);
+
+                const paddingLeft = 90; const paddingRight = 90;
+                const paddingTop = 30; const paddingBottom = 50;
+                const plotWidth = width - paddingLeft - paddingRight;
+                const plotHeight = height - paddingTop - paddingBottom;
+
+                const maxDrawX = Math.max(expectedLandingDistance * 1.15, 0.9, ...historyList.map(h => h.distance * 1.1));
+                const maxDrawY = 1.6;
+
+                const getPixel = (x, y) => ({
+                    px: paddingLeft + (x / maxDrawX) * plotWidth,
+                    py: height - paddingBottom - (y / maxDrawY) * plotHeight
+                });
+
+                ctx.strokeStyle = '#111827'; ctx.font = '10px monospace'; ctx.fillStyle = '#4b5563';
+                for (let i = 0; i <= 5; i++) {
+                    const valX = (maxDrawX / 5) * i; const coords = getPixel(valX, 0);
+                    ctx.beginPath(); ctx.moveTo(coords.px, paddingTop); ctx.lineTo(coords.px, height - paddingBottom); ctx.stroke();
+                    ctx.fillText(`${(valX * 100).toFixed(0)}cm`, coords.px - 14, height - paddingBottom + 18);
+                }
+
+                const groundY = getPixel(0, 0).py;
+                ctx.fillStyle = '#14532d'; ctx.fillRect(0, groundY, width, height - groundY);
+                ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, groundY); ctx.lineTo(width, groundY); ctx.stroke();
+
+                const tTop = getPixel(0, initialHeight);
+                const sExit = getPixel(strawLengthM, initialHeight);
+                ctx.fillStyle = '#78350f'; ctx.fillRect(tTop.px - 20, tTop.py + 1, (sExit.px - tTop.px) + 20, 6);
+                ctx.fillStyle = '#475569'; ctx.fillRect(tTop.px - 10, tTop.py + 7, 5, groundY - tTop.py - 7);
+                ctx.fillRect(sExit.px - 5, tTop.py + 7, 5, groundY - sExit.py - 7);
+
+                ctx.strokeStyle = 'rgba(244, 63, 94, 0.7)'; ctx.lineWidth = 5; ctx.beginPath();
+                ctx.moveTo(tTop.px, tTop.py + 3); ctx.lineTo(sExit.px, sExit.py + 3); ctx.stroke();
+
+                historyList.forEach((h) => {
+                    const pt = getPixel(h.distance, 0);
+                    const color = h.distance === bestDistance ? '#f59e0b' : '#38bdf8';
+                    ctx.strokeStyle = color; ctx.beginPath(); ctx.moveTo(pt.px, pt.py); ctx.lineTo(pt.px, pt.py - 12); ctx.stroke();
+                    ctx.fillStyle = color; ctx.beginPath(); ctx.arc(pt.px, pt.py - 12, 3, 0, Math.PI * 2); ctx.fill();
+                });
+
+                if (trail.length > 0) {
+                    ctx.strokeStyle = 'rgba(168, 85, 247, 0.5)'; ctx.lineWidth = 2; ctx.beginPath();
+                    trail.forEach((t, idx) => {
+                        const pt = getPixel(t.x, t.y);
+                        if (idx === 0) ctx.moveTo(pt.px, pt.py + 3); else ctx.lineTo(pt.px, pt.py + 3);
+                    });
+                    ctx.stroke();
+                }
+
+                const bPos = getPixel(ballState.x, ballState.y);
+                ctx.strokeStyle = '#eab308'; ctx.lineWidth = 2; ctx.beginPath();
+                ctx.moveTo(bPos.px - 6, bPos.py + 3); ctx.lineTo(bPos.px + 6, bPos.py + 3); ctx.stroke();
+
+                if (expectedLandingDistance > 0) {
+                    const lPt = getPixel(expectedLandingDistance, 0);
+                    ctx.strokeStyle = '#f43f5e'; ctx.beginPath(); ctx.moveTo(lPt.px, lPt.py); ctx.lineTo(lPt.px, lPt.py - 18); ctx.stroke();
+                    ctx.fillStyle = '#f43f5e'; ctx.font = '9px sans-serif';
+                    ctx.fillText(`예상: ${(expectedLandingDistance * 100).toFixed(0)}cm`, lPt.px + 4, lPt.py - 22);
+                }
+            }, [ballState, trail, strawLength, expectedLandingDistance, isPlaying, historyList, bestDistance]);
+
+            return (
+                <div class="min-h-screen flex flex-col">
+                    <header class="border-b border-slate-900 bg-slate-950/80 p-4 flex justify-between items-center">
+                        <div class="flex items-center gap-3">
+                            <div class="p-2 bg-sky-600/10 text-sky-400 rounded-xl border border-sky-500/20">
+                                <Icon name="sparkles" class="w-5 h-5" />
+                            </div>
+                            <div>
+                                <h1 class="text-md font-bold bg-gradient-to-r from-sky-400 to-pink-400 bg-clip-text text-transparent">Blowtube Impulse Simulator</h1>
+                                <p class="text-[10px] text-slate-500">정밀 면봉 장전 분석 & 실시간 역학 연산 웹뷰어</p>
+                            </div>
+                        </div>
+                        <div class="text-[11px] bg-slate-900 px-3 py-1 rounded text-slate-400 border border-slate-800">
+                            물리 등가속도 단원 시뮬레이터
+                        </div>
+                    </header>
+
+                    <main class="flex-1 p-4 lg:p-6 grid grid-cols-1 xl:grid-cols-12 gap-6 max-w-[1600px] w-full mx-auto">
+                        <section class="xl:col-span-4 flex flex-col gap-5">
+                            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-5 flex flex-col gap-4">
+                                <div class="text-xs font-bold text-slate-400 uppercase tracking-wider pb-2 border-b border-slate-800 flex items-center gap-1">
+                                    <Icon name="sliders" class="w-4 h-4 text-sky-400" /> 통제 및 조작변수 설정
+                                </div>
+                                
+                                <div class="flex flex-col gap-1">
+                                    <div class="flex justify-between text-xs"><label class="text-slate-400">빨대 총 길이</label><span class="text-pink-400 font-bold font-mono">{strawLength}cm</span></div>
+                                    <input type="range" min="10" max="50" value={strawLength} class="w-full text-pink-500 h-1 bg-slate-800 rounded" disabled={isPlaying} onChange={e => setStrawLength(Number(e.target.value))} />
+                                </div>
+
+                                <div class="flex flex-col gap-1">
+                                    <div class="flex justify-between text-xs"><label class="text-slate-400">면봉 최초 위치</label><span class="text-sky-400 font-bold font-mono">입구로부터 {swabPosition}cm</span></div>
+                                    <input type="range" min="0" max={strawLength - 5} value={swabPosition} class="w-full text-sky-500 h-1 bg-slate-800 rounded" disabled={isPlaying} onChange={e => setSwabPosition(Number(e.target.value))} />
+                                </div>
+
+                                <div class="flex flex-col gap-1">
+                                    <div class="flex justify-between text-xs"><label class="text-slate-400">부는 기압 세기(힘)</label><span class="text-indigo-400 font-bold font-mono">{blowingForce} N</span></div>
+                                    <input type="range" min="1" max="10" step="0.5" value={blowingForce} class="w-full text-indigo-500 h-1 bg-slate-800 rounded" disabled={isPlaying} onChange={e => setBlowingForce(Number(e.target.value))} />
+                                </div>
+
+                                <div class="flex flex-col gap-1">
+                                    <div class="flex justify-between text-xs"><label class="text-slate-400">면봉 전체 무게</label><span class="text-purple-400 font-bold font-mono">{swabMass} g</span></div>
+                                    <input type="range" min="0.5" max="4.0" step="0.1" value={swabMass} class="w-full text-purple-500 h-1 bg-slate-800 rounded" disabled={isPlaying} onChange={e => setSwabMass(Number(e.target.value))} />
+                                </div>
+                            </div>
+
+                            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 text-xs text-slate-400 flex flex-col gap-2">
+                                <span class="font-bold text-slate-300 block">💡 조작 미세 팁</span>
+                                <p class="text-[11px] leading-relaxed">상단 고정식 빨대 내부를 마우스로 직접 클릭/드래그하여 면봉을 원하는 센티미터 단위 자리에 원터치로 직접 밀어넣을 수 있습니다.</p>
+                            </div>
+                        </section>
+
+                        <section class="xl:col-span-8 flex flex-col gap-5 min-w-0">
+                            <div class="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                                <div class="bg-slate-900 border border-slate-800 p-3 rounded-xl"><span class="text-[10px] text-slate-400 block">가속 유효구간</span><span class="text-xl font-bold text-pink-400 font-mono">{(accelerationDistance*100).toFixed(0)}cm</span></div>
+                                <div class="bg-slate-900 border border-slate-800 p-3 rounded-xl"><span class="text-[10px] text-slate-400 block">기류 작용시간</span><span class="text-xl font-bold text-indigo-400 font-mono">{(timeInsideStraw*1000).toFixed(1)}ms</span></div>
+                                <div class="bg-slate-900 border border-slate-800 p-3 rounded-xl"><span class="text-[10px] text-slate-400 block">총 받은 충격량</span><span class="text-xl font-bold text-emerald-400 font-mono">{impulse.toFixed(3)} N·s</span></div>
+                                <div class="bg-slate-900 border border-slate-800 p-3 rounded-xl"><span class="text-[10px] text-slate-400 block">최종 발사 속도</span><span class="text-xl font-bold text-sky-400 font-mono">{exitVelocity.toFixed(1)} m/s</span></div>
+                            </div>
+
+                            <div class="bg-slate-900 border border-slate-800 rounded-2xl p-4 flex flex-col gap-3">
+                                <div class="flex justify-between items-center">
+                                    <span class="text-xs font-bold text-slate-400">가상 물리 디스플레이</span>
+                                    <div class="flex gap-2">
+                                        <button onClick={handleLaunch} disabled={isPlaying} class="px-4 py-1.5 bg-sky-600 hover:bg-sky-500 disabled:bg-slate-800 text-white rounded-lg text-xs font-bold transition-all">발사 (Launch)</button>
+                                        <button onClick={handleReset} class="px-3 py-1.5 bg-slate-950 border border-slate-800 text-slate-400 rounded-lg text-xs font-bold">리셋</button>
+                                    </div>
+                                </div>
+
+                                <div class="flex flex-col gap-1">
+                                    <span class="text-[10px] text-indigo-400 font-bold">[1단계] 빨대 내부 확대 분석존</span>
+                                    <div class="bg-slate-950 rounded-xl border border-slate-850 overflow-hidden">
+                                        <canvas ref={strawCanvasRef} width={750} height={100} class="w-full h-auto block" onMouseDown={handleStrawInteractionStart} onMouseMove={handleStrawInteractionMove} onMouseUp={() => setIsDraggingSwab(false)} onMouseLeave={() => setIsDraggingSwab(false)} onTouchStart={handleStrawInteractionStart} onTouchMove={handleStrawInteractionMove} onTouchEnd={() => setIsDraggingSwab(false)} />
+                                    </div>
+                                </div>
+
+                                <div class="flex flex-col gap-1 mt-1">
+                                    <span class="text-[10px] text-cyan-400 font-bold">[2단계] 궤적 추적 실시간 낙하 아레나</span>
+                                    <div class="bg-slate-950 rounded-xl border border-slate-850 overflow-hidden">
+                                        <canvas ref={arenaCanvasRef} width={750} height={180} class="w-full h-auto block" />
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                                <div class="lg:col-span-5 bg-slate-900 border border-slate-800 p-4 rounded-2xl">
+                                    <span class="text-xs font-bold text-slate-300 block mb-2">실시간 F-t 그래프</span>
+                                    <div class="bg-slate-950 border border-slate-850 h-28 rounded-xl relative flex items-center justify-center">
+                                        <svg class="w-full h-full p-2" viewBox="0 0 100 100" preserveAspectRatio="none">
+                                            <rect x="0" y={100 - (blowingForce/10)*80} width={currentFtPercent} height={(blowingForce/10)*80} fill="#10b981" opacity="0.2" />
+                                            <line x1="0" y1={100 - (blowingForce/10)*80} x2={currentFtPercent} y2={100 - (blowingForce/10)*80} stroke="#10b981" stroke-width="3" />
+                                        </svg>
+                                        <div class="absolute text-[10px] text-center"><span class="text-[9px] text-emerald-400 block">면적 = 충격량</span><strong>{impulse.toFixed(3)} N·s</strong></div>
+                                    </div>
+                                </div>
+
+                                <div class="lg:col-span-7 bg-slate-900 border border-slate-800 p-4 rounded-2xl flex flex-col gap-2">
+                                    <div class="flex justify-between items-center"><span class="text-xs font-bold text-slate-300">실험 축적 데이터 로그</span>{historyList.length > 0 && <button onClick={clearHistory} class="text-[10px] text-rose-400">전체삭제</button>}</div>
+                                    <div class="bg-slate-950 rounded-xl border border-slate-850 h-28 overflow-y-auto p-2 text-[10px] font-mono">
+                                        {historyList.length === 0 ? <div class="text-center text-slate-600 pt-8">기록이 없습니다.</div> : (
+                                            <table class="w-full text-left">
+                                                <thead><tr class="text-slate-500 border-b border-slate-800"><th>시도</th><th>빨대/면봉</th><th>주는힘</th><th class="text-sky-400">도달거리</th></tr></thead>
+                                                <tbody>
+                                                    {historyList.map(h => (
+                                                        <tr key={h.id} class={h.distance === bestDistance ? 'text-amber-400 font-bold' : 'text-slate-300'}>
+                                                            <td>#{h.trialNum}</td><td>{h.strawLength}cm/{h.swabPosition}cm</td><td>{h.blowingForce}N</td><td>{(h.distance*100).toFixed(0)}cm</td>
+                                                        </tr>
+                                                    ))}
+                                                </tbody>
+                                            </table>
+                                        )}
+                                    </div>
+                                </div>
+                            </div>
+                        </section>
+                    </main>
+                </div>
+            );
+        }
+
+        const root = ReactDOM.createRoot(document.getElementById('root'));
+        root.render(<App />);
+    </script>
+</body>
+</html>
